@@ -1,4 +1,5 @@
 import { cn } from "~/lib/cn";
+import type { ReactNode } from "react";
 
 /**
  * Course cover art on a calm, token-coloured "paper" (sunken surface + faint dot grid).
@@ -20,6 +21,7 @@ export function SeriesCover({
   className,
   priority = false,
   ring = true,
+  gravity,
 }: {
   src: string | null;
   /** FolderInfo.coverSvg */
@@ -29,21 +31,28 @@ export function SeriesCover({
   priority?: boolean;
   /** hairline edge; false inside a bordered card */
   ring?: boolean;
+  gravity?: ReactNode;
 }) {
   return (
     <div className={cn("relative overflow-hidden bg-sunken [container-type:size]", className)}>
       <div
         aria-hidden="true"
         className="absolute inset-0 bg-[radial-gradient(var(--line-strong)_1px,transparent_1.4px)] bg-[size:22px_22px] bg-center"
+        style={{ opacity: "var(--cover-grid-opacity, 1)" }}
       />
       {/* the same grid in accent, revealed around the cursor while the parent card is hovered
           (useCardHover sets --sx/--sy on [data-spot]), so the paper lights up under the light */}
+      {!gravity && (
+        <div
+          aria-hidden="true"
+          data-spot
+          className="absolute inset-0 bg-[radial-gradient(var(--accent)_1.2px,transparent_1.7px)] bg-[size:22px_22px] bg-center opacity-0 transition-opacity duration-500 [mask-image:radial-gradient(9rem_circle_at_var(--sx,50%)_var(--sy,50%),#000,transparent_70%)] group-hover:opacity-100"
+        />
+      )}
       <div
-        aria-hidden="true"
-        data-spot
-        className="absolute inset-0 bg-[radial-gradient(var(--accent)_1.2px,transparent_1.7px)] bg-[size:22px_22px] bg-center opacity-0 transition-opacity duration-500 [mask-image:radial-gradient(9rem_circle_at_var(--sx,50%)_var(--sy,50%),#000,transparent_70%)] group-hover:opacity-100"
-      />
-      <div className="absolute inset-0 grid place-items-center">
+        className="absolute inset-0 grid place-items-center"
+        style={{ opacity: "var(--cover-art-opacity, 1)" }}
+      >
         <div aria-hidden="true" className="relative aspect-[8/5] w-[min(88cqw,140.8cqh)]">
           {svg ? (
             <div
@@ -64,6 +73,7 @@ export function SeriesCover({
           )}
         </div>
       </div>
+      {gravity}
       {ring && (
         <div className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-line ring-inset" />
       )}

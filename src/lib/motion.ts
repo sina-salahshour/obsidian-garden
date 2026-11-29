@@ -15,6 +15,8 @@ export const spring = {
   panel: { type: "spring", stiffness: 360, damping: 32, mass: 0.9 },
   /** Larger surfaces and hover lifts. */
   soft: { type: "spring", stiffness: 260, damping: 28, mass: 1 },
+  /** Illustrated covers: give the grid time to visibly travel into the shape. */
+  gravity: { type: "spring", stiffness: 98, damping: 20, mass: 1.2, restDelta: 0.001 },
   /** Scroll-linked smoothing (reading progress). */
   scroll: { stiffness: 220, damping: 34, restDelta: 0.001 },
 } satisfies Record<string, Transition | Record<string, number>>;

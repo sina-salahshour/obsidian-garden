@@ -1,10 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { motion } from "motion/react";
+import { useRef } from "react";
 import type { FolderInfo, PostMeta } from "~/content/types";
 import { cn } from "~/lib/cn";
 import { formatDate, formatDuration, isoDate, partNumber, plural } from "~/lib/format";
 import { useCardHover } from "~/lib/hooks";
 import { ArrowRight, Clock, Layers } from "../ui/icons";
+import { CoverGravity } from "./CoverGravity";
+import { coverShape } from "./cover-geometry";
 import { SeriesCover } from "./SeriesCover";
 
 /**
@@ -22,12 +25,15 @@ export function SeriesCard({
 }) {
   const minutes = parts?.reduce((sum, p) => sum + p.readingMinutes, 0);
   const teaser = parts?.slice(0, 4) ?? [];
+  const shape = coverShape(folder.slug);
   // The cover carries the card's corners itself (top when stacked, right from md), so the rounded
   // edge holds even when the transformed card fails to clip a composited child.
   const hover = useCardHover();
+  const card = useRef<HTMLElement>(null);
   return (
     <motion.article
       {...hover}
+      ref={card}
       className={cn(
         "spotlight glass-edge group relative isolate grid overflow-hidden rounded-3xl shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-lg)] md:grid-cols-[1.15fr_1fr]",
         className,
@@ -39,6 +45,7 @@ export function SeriesCard({
         title={folder.title}
         priority
         ring={false}
+        gravity={shape && <CoverGravity card={card} shape={shape} />}
         className="aspect-[16/9] rounded-t-3xl md:order-2 md:aspect-auto md:min-h-72 md:rounded-l-none md:rounded-r-3xl"
       />
       <div className="flex flex-col p-6 sm:p-8">
