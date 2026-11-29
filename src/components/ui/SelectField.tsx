@@ -1,7 +1,8 @@
 import { motion } from "motion/react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "~/lib/cn";
 import { spring } from "~/lib/motion";
+import { revealOption } from "~/lib/scroll-option";
 import { Check, ChevronDown, SearchIcon } from "./icons";
 
 export type SelectOption<T extends string> = { value: T; label: string; swatches?: string[] };
@@ -42,6 +43,9 @@ export function SelectField<T extends string>({
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const followActive = useRef(true);
+  const listPointerDown = useRef(false);
   const typeahead = useRef({ text: "", time: 0 });
   const [popup, setPopup] = useState<{ above: boolean; height: number } | null>(null);
   const [query, setQuery] = useState("");
@@ -63,7 +67,8 @@ export function SelectField<T extends string>({
   useEffect(() => {
     if (!isOpen) return;
     if (searchLabel) search.current?.focus({ preventScroll: true });
-    const closeOutside = (event: PointerEvent) => {
+    const onPointerDown = (event: PointerEvent) => {
+      listPointerDown.current = event.target === list.current;
       if (event.target instanceof Node && !root.current?.contains(event.target)) setPopup(null);
     };
     const reposition = () => {
@@ -71,32 +76,31 @@ export function SelectField<T extends string>({
       if (button) setPopup((current) => (current ? measurePopup(button) : null));
     };
     const viewport = window.visualViewport;
-    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("resize", reposition);
+    window.addEventListener("scroll", reposition, { passive: true });
     viewport?.addEventListener("resize", reposition);
     viewport?.addEventListener("scroll", reposition);
     return () => {
-      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("resize", reposition);
+      window.removeEventListener("scroll", reposition);
       viewport?.removeEventListener("resize", reposition);
       viewport?.removeEventListener("scroll", reposition);
     };
   }, [isOpen, searchLabel]);
 
-  useEffect(() => {
-    if (!activeId) return;
+  useLayoutEffect(() => {
+    if (!activeId || !list.current || !followActive.current) return;
     const option = document.getElementById(activeId);
-    const list = option?.parentElement;
-    if (!option || !list) return;
-    const item = option.getBoundingClientRect();
-    const viewport = list.getBoundingClientRect();
-    if (item.top < viewport.top) list.scrollTop -= viewport.top - item.top;
-    if (item.bottom > viewport.bottom) list.scrollTop += item.bottom - viewport.bottom;
-  }, [activeId, normalizedQuery]);
+    if (option) revealOption(list.current, option);
+  }, [activeId, normalizedQuery, popup?.height]);
 
   const open = (index = selectedIndex) => {
     const button = trigger.current;
     if (!button) return;
+    followActive.current = true;
+    listPointerDown.current = false;
     setQuery("");
     setActiveIndex(index);
     setPopup(measurePopup(button));
@@ -110,6 +114,7 @@ export function SelectField<T extends string>({
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    listPointerDown.current = false;
     const fromSearch = event.target === search.current;
     const { key } = event;
     if (key === "Escape" && popup) {
@@ -126,13 +131,14 @@ export function SelectField<T extends string>({
     } else if (key === "ArrowUp" || key === "ArrowDown") {
       event.preventDefault();
       const direction = key === "ArrowUp" ? -1 : 1;
-      if (popup)
-        setActiveIndex(Math.max(0, Math.min(filtered.length - 1, activeIndex + direction)));
-      else open(key === "ArrowUp" ? 0 : selectedIndex);
+      if (popup) {
+        if (!filtered.length) return;
+        moveTo(Math.max(0, Math.min(filtered.length - 1, activeIndex + direction)));
+      } else open(key === "ArrowUp" ? 0 : selectedIndex);
     } else if (!fromSearch && (key === "Home" || key === "End")) {
       event.preventDefault();
       const index = key === "Home" ? 0 : filtered.length - 1;
-      if (popup) setActiveIndex(index);
+      if (popup) moveTo(index);
       else open(index);
     } else if (
       !searchLabel &&
@@ -152,7 +158,7 @@ export function SelectField<T extends string>({
         const index = (start + offset) % options.length;
         if (options[index]?.label.toLowerCase().startsWith(text)) {
           event.preventDefault();
-          if (popup) setActiveIndex(index);
+          if (popup) moveTo(index);
           else open(index);
           break;
         }
@@ -160,13 +166,36 @@ export function SelectField<T extends string>({
     }
   };
 
+  const moveTo = (index: number) => {
+    followActive.current = true;
+    setActiveIndex(index);
+    const option = document.getElementById(optionId(index));
+    if (list.current && option) revealOption(list.current, option);
+  };
+
   return (
     <div
       ref={root}
       className={cn("relative min-w-0 sm:w-60", popup && "z-20")}
       onBlur={(event) => {
+        if (!popup) return;
         const next = event.relatedTarget;
-        if (!popup || !next) return;
+        if (listPointerDown.current) {
+          listPointerDown.current = false;
+          // A native scrollbar press can move focus to the page while it scrolls the list.
+          const previous = event.target;
+          requestAnimationFrame(() => {
+            if (
+              list.current &&
+              previous instanceof HTMLElement &&
+              (!next || document.activeElement === next)
+            ) {
+              previous.focus({ preventScroll: true });
+            }
+          });
+          return;
+        }
+        if (!next) return;
         if (
           !event.currentTarget.contains(next) ||
           (next === trigger.current && event.target === search.current)
@@ -233,6 +262,8 @@ export function SelectField<T extends string>({
                 spellCheck={false}
                 value={query}
                 onChange={(event) => {
+                  followActive.current = true;
+                  if (list.current) list.current.scrollTop = 0;
                   setQuery(event.currentTarget.value);
                   setActiveIndex(0);
                 }}
@@ -243,6 +274,7 @@ export function SelectField<T extends string>({
             </div>
           )}
           <ul
+            ref={list}
             id={listId}
             role="listbox"
             aria-label={label}
@@ -257,7 +289,10 @@ export function SelectField<T extends string>({
                 data-active={index === activeIndex || undefined}
                 onMouseDown={(event) => event.preventDefault()}
                 onPointerMove={(event) => {
-                  if (event.pointerType === "mouse") setActiveIndex(index);
+                  if (event.pointerType === "mouse") {
+                    followActive.current = false;
+                    setActiveIndex(index);
+                  }
                 }}
                 onClick={() => choose(option, true)}
                 className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-sm text-muted aria-selected:font-medium aria-selected:text-accent-strong data-[active]:bg-sunken data-[active]:text-fg"

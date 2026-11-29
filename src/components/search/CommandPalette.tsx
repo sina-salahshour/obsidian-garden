@@ -1,12 +1,13 @@
 import { useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { SearchHit } from "~/content/types";
 import { cn } from "~/lib/cn";
 import { findRanges } from "~/lib/highlight";
 import { useDebounced, useMediaQuery } from "~/lib/hooks";
 import { fade, pop, spring } from "~/lib/motion";
 import { palette, usePaletteOpen } from "~/lib/palette";
+import { revealOption } from "~/lib/scroll-option";
 import { clearPalettePreview, previewColorPalette, setColorPalette, useTheme } from "~/lib/theme";
 import { site } from "~/site.config";
 import { PrivateBadge } from "../ui/Badge";
@@ -94,11 +95,11 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
   const [active, setActive] = useState(0);
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const req = useRef(0);
 
   useEffect(() => {
-    if (!dq) {
+    if (!dq || choosingPalette) {
       req.current++;
       setHits([]);
       setLoading(false);
@@ -119,18 +120,22 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
         setResultsFor(dq);
       })
       .finally(() => id === req.current && setLoading(false));
-  }, [dq, search]);
+  }, [choosingPalette, dq, search]);
 
   const go = (fn: () => void) => {
     onClose();
     fn();
   };
+  const savedPaletteIndex = Math.max(
+    0,
+    site.colorPalettes.findIndex(({ id }) => id === currentPalette?.id),
+  );
   const showPalettes = (show: boolean) => {
     if (!show) clearPalettePreview();
     setChoosingPalette(show);
     setQ("");
-    setActive(0);
-    inputRef.current?.focus();
+    setActive(show ? savedPaletteIndex : 0);
+    inputRef.current?.focus({ preventScroll: true });
   };
   const paletteCommand: Item = {
     kind: "link",
@@ -230,8 +235,23 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
       : quick;
   const activeIndex = Math.min(active, Math.max(0, items.length - 1));
 
-  const activate = (index: number) => {
+  const revealActive = useCallback(
+    (index: number) => {
+      const results = resultsRef.current;
+      if (!results) return;
+      if (index === 0) {
+        results.scrollTop = 0;
+        return;
+      }
+      const option = document.getElementById(`${listId}-opt-${index}`);
+      if (option) revealOption(results, option);
+    },
+    [listId],
+  );
+
+  const activate = (index: number, keyboard = false) => {
     setActive(index);
+    if (keyboard) revealActive(index);
     const item = items[index];
     if (item?.kind === "link" && item.paletteId) previewColorPalette(item.paletteId);
   };
@@ -242,24 +262,23 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
     else go(() => void navigate({ to: "/posts/$", params: { _splat: item.hit.slug } }));
   };
 
-  useEffect(() => {
-    listRef.current
-      ?.querySelector(`[data-index="${activeIndex}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, choosingPalette]);
+  useLayoutEffect(() => {
+    revealActive(choosingPalette ? savedPaletteIndex : 0);
+  }, [choosingPalette, revealActive, savedPaletteIndex]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
-      activate(items.length ? (activeIndex + step + items.length) % items.length : 0);
+      if (items.length) activate((activeIndex + step + items.length) % items.length, true);
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (!choosingPalette && (e.metaKey || e.ctrlKey)) {
         go(() => void navigate({ to: "/search", search: { q: q.trim() } }));
       } else openItem(items[activeIndex]);
-    } else if (e.key === "Home" && e.altKey) {
-      activate(0);
+    } else if ((e.key === "Home" || e.key === "End") && e.altKey && items.length) {
+      e.preventDefault();
+      activate(e.key === "Home" ? 0 : items.length - 1, true);
     } else if (choosingPalette && e.key === "Backspace" && !q) {
       e.preventDefault();
       showPalettes(false);
@@ -308,6 +327,7 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
           value={q}
           onChange={(e) => {
             if (choosingPalette) clearPalettePreview();
+            if (resultsRef.current) resultsRef.current.scrollTop = 0;
             setQ(e.target.value);
             setActive(0);
           }}
@@ -349,7 +369,11 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
         </button>
       </div>
 
-      <div className="themed-scrollbar flex-1 overflow-y-auto overscroll-contain p-2">
+      <motion.div
+        ref={resultsRef}
+        layoutScroll
+        className="themed-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+      >
         {(choosingPalette || !dq) && (
           <p className="px-3 pt-2 pb-1.5 text-xs font-medium text-subtle">
             {choosingPalette ? "Color palettes" : "Jump to"}
@@ -375,14 +399,13 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
         {hasList && (
           <ul
             key={choosingPalette ? "color-palettes" : "notes"}
-            ref={listRef}
             id={listId}
             role="listbox"
             aria-label="Results"
             onPointerLeave={choosingPalette ? clearPalettePreview : undefined}
             className="relative isolate"
           >
-            <AnimatePresence initial={false} mode="popLayout">
+            <AnimatePresence initial={false} mode="popLayout" key={choosingPalette ? query : ""}>
               {items.map((item, i) => {
                 const isActive = i === activeIndex;
                 const key = item.kind === "hit" ? item.hit.slug : item.id;
@@ -393,11 +416,10 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
                     animate={{ opacity: 1, transition: { delay: Math.min(i, 8) * 0.02 } }}
                     exit={{ opacity: 0, transition: { duration: 0.1 } }}
                     id={optionId(i)}
-                    data-index={i}
                     role="option"
                     aria-selected={isActive}
                     onPointerMove={(event) => {
-                      if (event.pointerType === "touch") return;
+                      if (event.pointerType !== "mouse") return;
                       activate(i);
                     }}
                     onClick={() => openItem(item)}
@@ -422,7 +444,7 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
             </AnimatePresence>
           </ul>
         )}
-      </div>
+      </motion.div>
 
       <div
         className={cn(
@@ -441,7 +463,7 @@ function Panel({ search, onClose }: { search: SearchFn; onClose: () => void }) {
           <button
             type="button"
             onClick={() => showPalettes(false)}
-            aria-keyshortcuts="ArrowRight"
+            aria-keyshortcuts="ArrowLeft"
             className="ml-auto inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 hover:text-fg sm:-my-1 sm:min-h-7"
           >
             Back to search <Kbd>←</Kbd>
