@@ -1,10 +1,20 @@
-import { cancelFrame, frame, useSpring } from "motion/react";
+import {
+  animate,
+  cancelFrame,
+  frame,
+  useSpring,
+  type AnimationPlaybackControls,
+} from "motion/react";
 import { useEffect, useRef, type RefObject } from "react";
 import { spring } from "~/lib/motion";
 import { coverTracks, type CoverShape, type Point3 } from "./cover-geometry";
 
 const spacing = 22;
 const formed = 0.995;
+const radialDelay = 0.38;
+const travelDelay = 0.06;
+const exitDuration = 0.78;
+const exitStagger = 0.54;
 const clamp = (value: number, limit = 1) => Math.max(-limit, Math.min(limit, value));
 type Cursor = { x: number; y: number };
 
@@ -36,6 +46,8 @@ export function CoverGravity({
     let cursor: Cursor | null = null;
     let pointerOrigin: Cursor | null = null;
     let lastProgress = 0;
+    let target = 0;
+    let exit: AnimationPlaybackControls | undefined;
     const reset = () => {
       element.hidden = true;
       lastProgress = 0;
@@ -71,15 +83,32 @@ export function CoverGravity({
     };
     const queueDraw = () => frame.render(draw);
     const sync = () => {
-      const target = hovered || focused ? 1 : 0;
+      const next = hovered || focused ? 1 : 0;
+      const changed = next !== target;
+      const progress = Math.max(0, clamp(amount.get()));
+      if (changed) {
+        target = next;
+        paint?.retarget(target, progress);
+      }
+      if (changed || preference.matches) exit?.stop();
       if (preference.matches) {
         cursor = null;
         pointerOrigin = null;
         amount.jump(target);
         yaw.jump(0);
         pitch.jump(0);
-      } else {
-        amount.set(target);
+      } else if (changed) {
+        if (target === 1) {
+          amount.set(1);
+        } else {
+          amount.jump(progress);
+          // Give the return wave a steady clock. Each dot eases over its own short window.
+          exit = animate(progress, 0, {
+            duration: exitDuration * Math.max(0.35, progress),
+            ease: "linear",
+            onUpdate: (value) => amount.jump(value),
+          });
+        }
       }
       queueDraw();
     };
@@ -151,6 +180,7 @@ export function CoverGravity({
     });
     sync();
     return () => {
+      exit?.stop();
       listeners.abort();
       resize.disconnect();
       palette.disconnect();
@@ -191,6 +221,8 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
   let phase = 0;
   let previousTime = 0;
   let previousCursor: Cursor | null = null;
+  let returning = false;
+  let startProgress = 0;
 
   const updateColors = () => {
     ink = getComputedStyle(canvas).color;
@@ -200,11 +232,19 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
 
   return {
     updateColors,
+    retarget(target: number, progress: number) {
+      returning = target === 0;
+      startProgress = progress;
+      for (const dot of particles) dot.startPull = dot.pull;
+    },
     rest() {
       phase = 0;
       previousTime = 0;
       previousCursor = null;
-      for (const dot of particles) dot.scatter = null;
+      for (const dot of particles) {
+        dot.scatter = null;
+        dot.pull = 0;
+      }
     },
     draw(
       size: { width: number; height: number },
@@ -276,9 +316,21 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
         }
       }
       for (const dot of particles) {
-        const { x, y, target, delay, dust, orbit, electron } = dot;
-        const local = Math.max(0, (progress - delay) / (1 - delay));
-        const pull = local * local * (2 - local);
+        const { x, y, target, delay, exitHold, startPull, dust, orbit, electron } = dot;
+        let pull = entryPull(progress, delay);
+        if (!reduced && startProgress > 0) {
+          const entryAtStart = entryPull(startProgress, delay);
+          if (returning) {
+            const elapsed = 1 - progress / startProgress;
+            const local = Math.max(0, clamp((elapsed - exitHold) / (1 - exitStagger)));
+            pull = (startPull ?? entryAtStart) * (1 - local * local * (3 - 2 * local));
+          } else if (startPull !== null && progress < 1) {
+            // Blend back into the hover trajectory if the pointer returns mid-exit.
+            const remaining = (1 - progress) / Math.max(1 - startProgress, 0.001);
+            pull = Math.max(0, clamp(pull + (startPull - entryAtStart) * clamp(remaining)));
+          }
+        }
+        dot.pull = pull;
         const [tx, ty, depth] = project(orbit && !reduced ? orbit(phase) : target);
         const px = x + (tx - x) * pull;
         const py = y + (ty - y) * pull;
@@ -317,6 +369,11 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
       return turning || stillScattering;
     },
   };
+}
+
+function entryPull(progress: number, delay: number) {
+  const local = Math.max(0, (progress - delay) / (1 - delay));
+  return local * local * (2 - local);
 }
 
 function projector(scale: number, yaw = 0, pitch = 0) {
@@ -425,7 +482,10 @@ function seedParticles(
       ...destination.point,
       x,
       y,
-      delay: 0.38 * fromCenter + 0.06 * Math.min(1, distance / range),
+      delay: radialDelay * fromCenter + travelDelay * Math.min(1, distance / range),
+      exitHold: exitStagger * (1 - fromCenter),
+      pull: 0,
+      startPull: null as number | null,
       scatter: null as { x: number; y: number; vx: number; vy: number } | null,
     };
   });
