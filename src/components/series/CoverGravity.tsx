@@ -244,6 +244,7 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
       for (const dot of particles) {
         dot.scatter = null;
         dot.pull = 0;
+        dot.momentum = randomMomentum();
       }
     },
     draw(
@@ -316,10 +317,10 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
         }
       }
       for (const dot of particles) {
-        const { x, y, target, delay, exitHold, startPull, dust, orbit, electron } = dot;
-        let pull = entryPull(progress, delay);
+        const { x, y, target, delay, exitHold, startPull, momentum, dust, orbit, electron } = dot;
+        let pull = entryPull(progress, delay, reduced ? 0 : momentum);
         if (!reduced && startProgress > 0) {
-          const entryAtStart = entryPull(startProgress, delay);
+          const entryAtStart = entryPull(startProgress, delay, momentum);
           if (returning) {
             const elapsed = 1 - progress / startProgress;
             const local = Math.max(0, clamp((elapsed - exitHold) / (1 - exitStagger)));
@@ -327,15 +328,17 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
           } else if (startPull !== null && progress < 1) {
             // Blend back into the hover trajectory if the pointer returns mid-exit.
             const remaining = (1 - progress) / Math.max(1 - startProgress, 0.001);
-            pull = Math.max(0, clamp(pull + (startPull - entryAtStart) * clamp(remaining)));
+            pull = Math.max(0, pull + (startPull - entryAtStart) * clamp(remaining));
           }
         }
         dot.pull = pull;
         const [tx, ty, depth] = project(orbit && !reduced ? orbit(phase) : target);
         const px = x + (tx - x) * pull;
         const py = y + (ty - y) * pull;
+        const appearance = Math.min(1, pull);
         const radius =
-          0.84 + pull * (dust ? -0.15 + depth * 0.3 : 0.37 + depth * 0.5 + (electron ? 0.95 : 0));
+          0.84 +
+          appearance * (dust ? -0.15 + depth * 0.3 : 0.37 + depth * 0.5 + (electron ? 0.95 : 0));
         const alpha = dust ? -0.14 + depth * 0.16 : 0.28 + depth * 0.27 + (electron ? 0.2 : 0);
         if (reduced) dot.scatter = null;
         const offset = dot.scatter;
@@ -360,7 +363,7 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
           scatter.vy = clamp(scatter.vy + kick.y, 330);
         }
         if (dot.scatter) stillScattering = true;
-        ctx.globalAlpha = Math.min(1, progress * 4) * (0.42 + pull * alpha);
+        ctx.globalAlpha = Math.min(1, progress * 4) * (0.42 + appearance * alpha);
         ctx.beginPath();
         ctx.arc(px + (dot.scatter?.x ?? 0), py + (dot.scatter?.y ?? 0), radius, 0, 2 * Math.PI);
         ctx.fill();
@@ -371,9 +374,15 @@ function makeField(canvas: HTMLCanvasElement, shape: CoverShape) {
   };
 }
 
-function entryPull(progress: number, delay: number) {
+function entryPull(progress: number, delay: number, momentum: number) {
   const local = Math.max(0, (progress - delay) / (1 - delay));
-  return local * local * (2 - local);
+  const pull = local * local * (2 - local);
+  // A small launch boost becomes an overshoot near the target and disappears at rest.
+  return pull + momentum * pull * (1 - pull) * (0.08 + pull ** 3);
+}
+
+function randomMomentum() {
+  return 1.85 + Math.random() * 2.7;
 }
 
 function projector(scale: number, yaw = 0, pitch = 0) {
@@ -484,6 +493,7 @@ function seedParticles(
       y,
       delay: radialDelay * fromCenter + travelDelay * Math.min(1, distance / range),
       exitHold: exitStagger * (1 - fromCenter),
+      momentum: randomMomentum(),
       pull: 0,
       startPull: null as number | null,
       scatter: null as { x: number; y: number; vx: number; vy: number } | null,
